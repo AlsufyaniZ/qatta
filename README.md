@@ -85,13 +85,15 @@
 | المسار | المحتوى |
 |---|---|
 | `users/{uid}` | `name`, `phone`, `email`, `avatarColor`, `initials`, `bankName`, `iban`, `loginPhone` |
-| `phoneIndex/{sha256}` | `uid` + بريد مشفّر بكلمة المرور (للدخول بالجوال لحسابات البريد) |
+| `phoneIndex/{sha256}` | `uid` فقط: حجز رقم الدخول لصاحبه |
 | `groups/{CODE}` | `name`, `emoji`, `createdBy`, `members[]`, `memberInfo{uid → name/phone/avatarColor}` |
 | `groups/{CODE}/settlements/{id}` | `from`, `to`, `amount`, `fromName`, `toName`, `createdBy`, `createdAt` |
 | `groups/{CODE}/expenses/{id}` | `title`, `totalAmount`, `category`, `paidByUserId`, `createdBy`, `participants[]`, `splitMethod`, `note`, `createdAt` |
 
 **الدخول برقم الجوال:** Firebase لا يدعم "جوال + كلمة مرور" مباشرة، لذلك يُربط كل رقم بحساب Email/Password داخلي بالشكل `966501234567@phone.qatta.app`. البريد الحقيقي (إن أُدخل) يُحفظ في الملف الشخصي فقط.
 > ⚠️ استعادة كلمة المرور متاحة لحسابات البريد فقط؛ حسابات الجوال تحتاج SMS (خطة Blaze المدفوعة).
+
+**الدخول بالجوال لحساب مرتبط ببريد:** مطابقة الرقم بالبريد محفوظة في Cloudflare D1 (`server/schema.sql`) وتديرها `functions/api/phone-*`. لا يُعاد البريد إلا بعد التحقق من كلمة المرور لدى Firebase، والمحاولات محدودة بـ 10 لكل رقم و40 لكل عنوان IP خلال 15 دقيقة. يحتاج مشروع Pages إلى ربط D1 باسم `DB`.
 
 **قواعد الأمان** (`firestore.rules`):
 - الملف الشخصي لصاحبه فقط

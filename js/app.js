@@ -151,17 +151,22 @@ async function boot() {
   }
   document.documentElement.dataset.mode = ctx.backend.mode;
 
+  let authShown = false;
   ctx.backend.onAuth(async (user) => {
     await splash;
     if (ctx.authBusy) { await ctx.authBusy.catch(() => {}); ctx.authBusy = null; }
+    if (user && ctx.backend.isCurrent && !ctx.backend.isCurrent(user.uid)) return; // حساب أُلغي أثناء التسجيل
+    if (!user && authShown) return; // شاشة الدخول ظاهرة: لا نمسح رسالة الخطأ
     stopData();
     state.user = user;
+    authShown = !user;
     if (!user) { state.profile = null; show(mountAuth); return; }
     try { state.profile = await ctx.backend.getProfile(user.uid); }
     catch (e) { console.warn('[Qatta] profile', e); state.profile = null; toast(errorMessage(e), 'error'); }
     route();
     // ربط تلقائي: إن أُضيف المستخدم سابقاً كضيف برقم جواله تنتقل مصاريفه لحسابه
     if (state.profile?.name) {
+      ctx.backend.syncPhoneLogin?.(state.profile.loginPhone).catch(e => console.warn('[Qatta] phone link', e));
       ctx.backend.autoClaimGuests?.(user, ctx.myInfo())
         .then(names => { if (names?.length) toast(`تمت إضافة مصاريفك السابقة من: ${names.join('، ')}`, 'success'); })
         .catch(e => console.warn('[Qatta] auto-claim', e));

@@ -4,12 +4,12 @@
 // الدخول برقم الجوال وكلمة المرور:
 //   • بدون بريد: يُربط الرقم بحساب داخلي بالشكل 966501234567@phone.qatta.app
 //   • مع بريد: يُنشأ الحساب ببريد المستخدم الحقيقي (فتعمل استعادة كلمة المرور)،
-//     ويُحفظ في phoneIndex/{hash(رقم)} بريدٌ مشفّر بمفتاح مشتق من كلمة المرور،
-//     فيستطيع الدخول برقمه دون كشف بريده لأي أحد.
+//     وتُحفظ مطابقة الرقم بالبريد في الخادم (functions/api/phone-*)، فلا تصل
+//     إلى المتصفح إلا بعد التحقق من كلمة المرور، ومحاولات الدخول محدودة.
 //
 // هيكل البيانات:
 //   users/{uid}                              الملف الشخصي (+ الحساب البنكي)
-//   phoneIndex/{sha256}                      { uid, salt, iv, ct } — بريد مشفّر لدخول الجوال
+//   phoneIndex/{sha256}                      { uid } — حجز رقم الدخول لصاحبه
 //   groups/{code}                            المجموعة: members, memberInfo, guests, guestPhoneEmails
 //   groups/{code}/expenses/{id}              المصاريف
 //   groups/{code}/settlements/{id}           تحويلات تصفية الحسابات
@@ -18,9 +18,8 @@ import { phoneToAuthEmail, isPhoneAuthEmail, memberInfoFrom, mergeGuestInExpense
 
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2';
 
-// ── تشفير بريد الدخول بالجوال (WebCrypto) ──
+// ── سجلات دخول الجوال القديمة: للقراءة فقط حتى تنتقل إلى الخادم ──
 const te = new TextEncoder();
-const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 async function sha256hex(s) {
   const h = await crypto.subtle.digest('SHA-256', te.encode(s));
@@ -29,14 +28,7 @@ async function sha256hex(s) {
 async function deriveKey(password, salt) {
   const base = await crypto.subtle.importKey('raw', te.encode(password), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
-    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-}
-async function sealEmail(email, password) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(password, salt);
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, te.encode(email));
-  return { salt: b64(salt), iv: b64(iv), ct: b64(ct) };
+    base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
 }
 async function openEmail(blob, password) {
   const key = await deriveKey(password, unb64(blob.salt));
@@ -98,14 +90,30 @@ export async function createFirebaseBackend(config) {
     return e;
   };
 
-  /** يحدّث سجل الدخول بالجوال بكلمة المرور الحالية (بعد أي دخول ناجح بالبريد) */
-  async function refreshPhoneIndex(uid, password) {
+  async function phoneApi(name, body, idToken) {
+    let res;
     try {
-      const snap = await fs.getDoc(fs.doc(db, 'users', uid));
-      const p = snap.exists() ? snap.data() : null;
-      if (!p?.loginPhone || !auth.currentUser?.email || isPhoneAuthEmail(auth.currentUser.email)) return;
-      await fs.setDoc(await phoneIndexRef(p.loginPhone), { uid, ...(await sealEmail(auth.currentUser.email, password)) });
-    } catch (e) { console.warn('[Qatta] phoneIndex refresh', e); }
+      res = await fetch(`/api/phone-${name}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(idToken ? { authorization: `Bearer ${idToken}` } : {}) },
+        body: JSON.stringify(body),
+      });
+    } catch { throw fail('auth/network-request-failed'); }
+    if (res.ok) return res.json();
+    throw fail({ 401: 'phone/invalid-credential', 409: 'phone/already-in-use', 429: 'auth/too-many-requests' }[res.status] || 'unavailable');
+  }
+
+  /** يربط رقم الدخول ببريد الحساب الحالي في الخادم (ويمسح السجل القديم المشفّر إن وُجد) */
+  async function linkPhone(user, e164, pendingEmail) {
+    await phoneApi('link', { phone: e164, ...(pendingEmail ? { pendingEmail } : {}) }, await user.getIdToken());
+  }
+
+  /** بريد الحساب من السجل القديم، أو null إن لم يوجد أو لم تعد قراءته مسموحة */
+  async function legacyEmail(e164, password) {
+    try {
+      const snap = await fs.getDoc(await phoneIndexRef(e164));
+      return snap.exists() && snap.data().ct ? await openEmail(snap.data(), password) : null;
+    } catch { return null; }
   }
 
   return {
@@ -116,6 +124,8 @@ export async function createFirebaseBackend(config) {
       return authMod.onAuthStateChanged(auth, (u) => cb(toUser(u)));
     },
 
+    isCurrent: (uid) => auth.currentUser?.uid === uid,
+
     /** الدخول بالجوال: الحساب الداخلي أولاً، ثم حساب البريد المرتبط بالرقم */
     async signInPhone(e164, password) {
       try {
@@ -124,24 +134,29 @@ export async function createFirebaseBackend(config) {
       } catch (e) {
         if (!['auth/invalid-credential', 'auth/user-not-found', 'auth/wrong-password'].includes(e?.code)) throw phoneErr(e);
       }
-      const snap = await fs.getDoc(await phoneIndexRef(e164));
-      if (!snap.exists()) throw fail('phone/invalid-credential');
       let email;
-      try { email = await openEmail(snap.data(), password); }
-      catch { throw fail('phone/invalid-credential-maybe-reset'); }
+      try { ({ email } = await phoneApi('login', { phone: e164, password })); }
+      catch (e) {
+        if (e.code === 'auth/too-many-requests') throw e;
+        email = await legacyEmail(e164, password);
+        if (!email) throw e.code === 'phone/invalid-credential' ? fail('phone/invalid-credential-maybe-email') : e;
+      }
       try { await authMod.signInWithEmailAndPassword(auth, email, password); }
       catch (e) { throw phoneErr(e); }
     },
 
     /** التسجيل بالجوال — مع بريد (قابل للاستعادة) أو بدونه */
     async signUpPhone(e164, password, profile) {
-      const idxRef = await phoneIndexRef(e164);
-      if ((await fs.getDoc(idxRef)).exists()) throw fail('phone/already-in-use');
+      if ((await phoneApi('check', { phone: e164 })).taken) throw fail('phone/already-in-use');
       let cred;
       if (profile.email) {
-        try { cred = await authMod.createUserWithEmailAndPassword(auth, profile.email, password); }
-        catch (e) { throw e; }
-        await fs.setDoc(idxRef, { uid: cred.user.uid, ...(await sealEmail(profile.email, password)) });
+        cred = await authMod.createUserWithEmailAndPassword(auth, profile.email, password);
+        try { await linkPhone(cred.user, e164); }
+        catch (e) {
+          // الرقم محجوز لحساب آخر: لا نترك حساباً ناقصاً. غير ذلك يُعاد الربط عند فتح التطبيق
+          if (e.code === 'phone/already-in-use') { await authMod.deleteUser(cred.user); throw e; }
+          console.warn('[Qatta] phone link', e);
+        }
         authMod.sendEmailVerification(cred.user).catch(() => {});
       } else {
         try { cred = await authMod.createUserWithEmailAndPassword(auth, phoneToAuthEmail(e164), password); }
@@ -154,8 +169,7 @@ export async function createFirebaseBackend(config) {
     },
 
     async signInEmail(email, password) {
-      const { user } = await authMod.signInWithEmailAndPassword(auth, email, password);
-      refreshPhoneIndex(user.uid, password);
+      await authMod.signInWithEmailAndPassword(auth, email, password);
     },
 
     async signUpEmail(email, password, profile) {
@@ -194,8 +208,18 @@ export async function createFirebaseBackend(config) {
       const cred = authMod.EmailAuthProvider.credential(u.email, password);
       try { await authMod.reauthenticateWithCredential(u, cred); }
       catch (e) { throw fail('auth/wrong-password'); }
-      await fs.setDoc(await phoneIndexRef(e164), { uid: u.uid, ...(await sealEmail(email, password)) });
+      await linkPhone(u, e164, email);
       await authMod.verifyBeforeUpdateEmail(u, email);
+    },
+
+    /** عند فتح التطبيق: يضمن أن رقم الدخول مربوط بالبريد الحالي في الخادم */
+    async syncPhoneLogin(e164) {
+      const u = auth.currentUser;
+      if (!e164 || !u?.email || isPhoneAuthEmail(u.email)) return;
+      const key = `qatta-phone-link:${u.uid}`, value = `${e164}|${u.email}`;
+      try { if (localStorage.getItem(key) === value) return; } catch {}
+      await linkPhone(u, e164);
+      try { localStorage.setItem(key, value); } catch {}
     },
 
     async signOut() {
