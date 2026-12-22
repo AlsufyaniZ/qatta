@@ -2,9 +2,9 @@
 
 ### مدير المصاريف المشتركة بالمجموعات | نسخة الويب
 
-تطبيق ويب لتقسيم المصاريف داخل مجموعات مثل «قطة المنزل» و«قطة الاستراحة» و«قطة السفر». مبني بـ HTML/CSS/JavaScript بدون build step، ومربوط بـ **Firebase Authentication** و **Cloud Firestore**، ويُستضاف على **GitHub Pages**.
+تطبيق ويب لتقسيم المصاريف داخل مجموعات مثل «قطة المنزل» و«قطة الاستراحة» و«قطة السفر». مبني بـ HTML/CSS/JavaScript بدون build step، ومربوط بـ **Firebase Authentication** و **Cloud Firestore**، ويُستضاف على **Cloudflare Pages**.
 
-🔗 **https://alsufyaniz.github.io/qatta/**
+🔗 **https://qatta.alsufyani.net/**
 
 ---
 
@@ -104,8 +104,8 @@
 
 1. **Firestore → Rules**: الصق محتوى `firestore.rules` ثم **Publish** (مطلوب عند كل تحديث للقواعد).
 2. ارفع الملفات إلى المستودع (فرع `main`).
-3. **Settings → Pages → Deploy from a branch → main / (root)**.
-4. تأكّد أن `alsufyaniz.github.io` ضمن **Authentication → Settings → Authorized domains**.
+3. ينشر **Cloudflare Pages** (مشروع `qatta`) فرع `main` تلقائياً على `qatta.alsufyani.net`. الروابط القديمة (`alsufyaniz.github.io/qatta`) تُحوَّل بقاعدة Redirect في Cloudflare؛ لا تُعطّل GitHub Pages حتى يستمر التحويل.
+4. تأكّد أن `qatta.alsufyani.net` ضمن **Authentication → Settings → Authorized domains**.
 
 **التشغيل محلياً:**
 ```bash
